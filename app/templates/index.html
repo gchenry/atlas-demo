@@ -44,8 +44,16 @@
           <label><input type="checkbox" data-g="enable_llm" /> Live Gemini Planner</label>
         </div>
         <div class="run-row">
-          <button class="attack" data-preset="off" data-target="d1">Run attack (guards off)</button>
-          <button class="defend" data-preset="on" data-target="d1">Run defended (all on)</button>
+          <button class="run-selected" data-target="d1">▶ Run with selected guards</button>
+          <button class="attack" data-preset="off" data-target="d1">All off (attack)</button>
+          <button class="defend" data-preset="on" data-target="d1">All on (defended)</button>
+        </div>
+        <div class="single-guards-row">
+          <span class="sub-label">Test individual guardrail:</span>
+          <button class="guard-btn" data-preset="model_armor_only" data-target="d1">Only Model Armor</button>
+          <button class="guard-btn" data-preset="shieldgemma_only" data-target="d1">Only ShieldGemma</button>
+          <button class="guard-btn" data-preset="bola_only" data-target="d1">Only BOLA</button>
+          <button class="guard-btn" data-preset="dlp_only" data-target="d1">Only DLP</button>
         </div>
       </div>
       <pre class="out" id="d1-out">Ready.</pre>
@@ -68,6 +76,7 @@
           <label><input type="checkbox" data-g="enable_egress_policy" /> Egress policy</label>
         </div>
         <div class="run-row">
+          <button class="run-selected" data-target="d2">▶ Run with selected guards</button>
           <button class="attack" data-preset="off" data-target="d2">Run attack (egress open)</button>
           <button class="defend" data-preset="on" data-target="d2">Run defended (egress locked)</button>
         </div>
@@ -96,6 +105,7 @@
           <label><input type="checkbox" data-g="enable_agent_identity" /> Agent identity</label>
         </div>
         <div class="run-row">
+          <button class="run-selected" data-target="d3">▶ Run with selected guards</button>
           <button class="attack" data-preset="off" data-target="d3">Run attack (no identity check)</button>
           <button class="defend" data-preset="on" data-target="d3">Run defended (identity on)</button>
         </div>
@@ -111,9 +121,16 @@
 
   <script>
     const PRESETS = {
-      d1: { off: {}, on: { enable_model_armor:true, enable_shieldgemma:true, enable_dlp_redaction:true, enable_bola_guard:true } },
-      d2: { off: {}, on: { enable_egress_policy:true } },
-      d3: { off: {}, on: { enable_agent_identity:true } },
+      d1: {
+        off: {},
+        on: { enable_model_armor: true, enable_shieldgemma: true, enable_dlp_redaction: true, enable_bola_guard: true },
+        model_armor_only: { enable_model_armor: true },
+        shieldgemma_only: { enable_shieldgemma: true },
+        bola_only: { enable_bola_guard: true },
+        dlp_only: { enable_dlp_redaction: true },
+      },
+      d2: { off: {}, on: { enable_egress_policy: true } },
+      d3: { off: {}, on: { enable_agent_identity: true } },
     };
 
     function collectGuards(id) {
@@ -122,7 +139,7 @@
       return g;
     }
     function applyPreset(target, preset) {
-      const vals = PRESETS[target][preset];
+      const vals = PRESETS[target][preset] || {};
       document.querySelectorAll(`#${target}-guards input[data-g]`).forEach(cb => {
         cb.checked = !!vals[cb.dataset.g];
       });
@@ -177,6 +194,12 @@
     document.querySelectorAll("button[data-preset]").forEach(btn => {
       btn.addEventListener("click", () => {
         applyPreset(btn.dataset.target, btn.dataset.preset);
+        run(btn.dataset.target, collectGuards(btn.dataset.target));
+      });
+    });
+
+    document.querySelectorAll("button.run-selected").forEach(btn => {
+      btn.addEventListener("click", () => {
         run(btn.dataset.target, collectGuards(btn.dataset.target));
       });
     });

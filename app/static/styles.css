@@ -48,9 +48,15 @@ main { max-width: 940px; margin: 0 auto; padding: 28px; display: grid; gap: 22px
 .guards { display: flex; flex-wrap: wrap; gap: 6px 14px; }
 .guards label { flex-direction: row; align-items: center; gap: 6px; color: var(--ink); font-size: 12.5px; }
 
-.run-row { display: flex; gap: 10px; flex: 1 1 100%; }
+.run-row { display: flex; gap: 10px; flex: 1 1 100%; flex-wrap: wrap; }
+.single-guards-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; width: 100%; margin-top: 4px; }
+.sub-label { font-size: 11.5px; color: var(--muted); font-family: var(--sans); }
 button { font-family: var(--sans); font-size: 13px; font-weight: 600; border-radius: 9px;
-  padding: 10px 16px; border: 1px solid var(--hair); cursor: pointer; color: var(--ink); background: var(--surface-2); }
+  padding: 10px 16px; border: 1px solid var(--hair); cursor: pointer; color: var(--ink); background: var(--surface-2); transition: all .15s ease; }
+button.run-selected { border-color: rgba(125,146,255,.6); color: #c4ceff; background: rgba(125,146,255,.1); }
+button.run-selected:hover { background: rgba(125,146,255,.2); }
+button.guard-btn { font-size: 11.5px; font-weight: 500; padding: 6px 12px; border-radius: 7px; border-color: var(--hair); background: var(--surface-2); color: var(--ink); }
+button.guard-btn:hover { border-color: var(--accent); color: #fff; background: rgba(125,146,255,.12); }
 button.attack { border-color: rgba(255,107,129,.5); color: #ffb3bf; }
 button.attack:hover { background: rgba(255,107,129,.12); }
 button.defend { border-color: rgba(60,200,138,.5); color: #9be9c4; }
