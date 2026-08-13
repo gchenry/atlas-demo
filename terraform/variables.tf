@@ -30,7 +30,7 @@ variable "image_tag" {
 variable "model_name" {
   type        = string
   description = "Gemini model served on the Gemini Enterprise Agent Platform."
-  default     = "gemini-2.5-flash"
+  default     = "gemini-3.5-flash"
 }
 
 variable "enable_llm" {
@@ -42,6 +42,12 @@ variable "enable_llm" {
 variable "model_armor_template" {
   type        = string
   description = "Optional Model Armor template resource name. Empty = heuristic fallback."
+  default     = ""
+}
+
+variable "shieldgemma_endpoint" {
+  type        = string
+  description = "Optional ShieldGemma endpoint resource name or URL. Empty = use created Vertex AI endpoint."
   default     = ""
 }
 

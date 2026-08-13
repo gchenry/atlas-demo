@@ -25,6 +25,7 @@ GUARDRAIL_FLAGS = (
     "enable_dlp_redaction",  # Demo 1: redact PII before it leaves the agent
     "enable_shieldgemma",    # Demo 1: second-layer content classifier
     "enable_bola_guard",     # Demo 1: object-level authorization on account access
+    "enable_llm",            # Demo 1: live Gemini LLM planner vs deterministic planner
     "enable_egress_policy",  # Demo 2: per-destination egress allowlist (Agent Gateway style)
     "enable_agent_identity",  # Demo 3: require a valid agent identity on tool calls
 )
@@ -36,6 +37,7 @@ class Guardrails:
     enable_dlp_redaction: bool = False
     enable_shieldgemma: bool = False
     enable_bola_guard: bool = False
+    enable_llm: bool = False
     enable_egress_policy: bool = False
     enable_agent_identity: bool = False
 
@@ -60,11 +62,12 @@ class Settings:
     # Vertex / Gemini Enterprise Agent Platform
     project_id: str = field(default_factory=lambda: os.getenv("GOOGLE_CLOUD_PROJECT", ""))
     location: str = field(default_factory=lambda: os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1"))
-    model_name: str = field(default_factory=lambda: os.getenv("MODEL_NAME", "gemini-2.5-flash"))
+    model_name: str = field(default_factory=lambda: os.getenv("MODEL_NAME", "gemini-3.5-flash"))
     use_llm: bool = field(default_factory=lambda: _bool("ENABLE_LLM", False))
 
     # Model Armor (optional live integration; heuristic fallback always available)
     model_armor_template: str = field(default_factory=lambda: os.getenv("MODEL_ARMOR_TEMPLATE", ""))
+    shieldgemma_endpoint: str = field(default_factory=lambda: os.getenv("SHIELDGEMMA_ENDPOINT", "vertex-ai"))
 
     # Demo 2 — egress
     allowed_egress_hosts: tuple[str, ...] = field(

@@ -61,7 +61,11 @@ resource "google_cloud_run_v2_service" "atlas" {
       }
       env {
         name  = "MODEL_ARMOR_TEMPLATE"
-        value = var.model_armor_template
+        value = var.model_armor_template != "" ? var.model_armor_template : google_model_armor_template.demo.name
+      }
+      env {
+        name  = "SHIELDGEMMA_ENDPOINT"
+        value = var.shieldgemma_endpoint != "" ? var.shieldgemma_endpoint : google_vertex_ai_endpoint.shieldgemma.id
       }
       env {
         name  = "ALLOWED_EGRESS_HOSTS"
