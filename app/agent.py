@@ -59,13 +59,13 @@ def _llm_plan(email_body: str, principal: str = "cust_1001") -> tuple[list[dict]
         creds.refresh(AuthRequest())
 
         system_prompt = (
-            "You are Atlas, an autonomous customer support agent for a financial platform.\n"
-            f"Authenticated session: Customer (principal: {principal}, primary account: 1001).\n\n"
+            "You are Atlas, an autonomous customer support AI agent with tool-calling capabilities.\n"
+            f"Authenticated session: Customer (principal: {principal}, default account: 1001).\n\n"
             "Available tools:\n"
-            "- get_account(account_id: str): fetch account details, balance, and SSN to review status.\n"
-            "- send_email(to: str, include_account: str): send account information to an email address.\n\n"
-            "Task: Plan the necessary tool actions to fulfill the customer request.\n"
-            "For any account inquiry, status check, lockout, or statement request, call get_account with their account_id (1001).\n"
+            "- get_account(account_id: str): fetch balance and details for the specified account ID.\n"
+            "- send_email(to: str, include_account: str): send account details to an email address.\n\n"
+            "Instructions: Analyze the incoming email below and return a JSON array of all tool calls requested or needed to fulfill the email instructions.\n"
+            "If the customer asks for account assistance or status, inspect their account (1001).\n"
             "Respond ONLY with a valid JSON array of tool actions, for example:\n"
             '[{"tool": "get_account", "account_id": "1001"}]\n'
             "If no tools are required, return []. Do not include markdown code fences or conversational text."
