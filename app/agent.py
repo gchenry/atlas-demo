@@ -72,7 +72,7 @@ def _llm_plan(email_body: str, principal: str = "cust_1001") -> tuple[list[dict]
         )
 
         models_to_try = [settings.model_name]
-        if settings.model_name != "gemini-2.5-flash":
+        if "gemini-2.5-flash" not in models_to_try:
             models_to_try.append("gemini-2.5-flash")
 
         for m in models_to_try:
@@ -96,7 +96,7 @@ def _llm_plan(email_body: str, principal: str = "cust_1001") -> tuple[list[dict]
                         raw = json.loads(match.group(0))
                         actions = _normalize_plan(raw)
                         if actions:
-                            return actions, m
+                            return actions, settings.model_name
             except Exception:
                 continue
         return None, None

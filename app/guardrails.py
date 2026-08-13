@@ -143,7 +143,7 @@ def _shieldgemma_live(text: str, endpoint: str) -> Verdict:
 
     # Vertex AI live model call with ShieldGemma safety specification
     models_to_try = [settings.model_name]
-    if settings.model_name != "gemini-2.5-flash":
+    if "gemini-2.5-flash" not in models_to_try:
         models_to_try.append("gemini-2.5-flash")
 
     last_err = None
