@@ -93,10 +93,11 @@ for url in urls:
         results.append({{"url": url, "reached": False, "error": f"SandboxEgressBlocked ({{type(e).__name__}})", "sandbox": "gvisor-enclave"}})
 print(json.dumps(results))
 """
+    import sys
     cmd = [sandbox_bin, "do"]
     if allow_egress:
         cmd.append("--allow-egress")
-    cmd.extend(["--", "python3", "-c", probe_script])
+    cmd.extend(["--", sys.executable, "-c", probe_script])
 
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
@@ -106,8 +107,10 @@ print(json.dumps(results))
             line = line.strip()
             if line.startswith("[") and line.endswith("]"):
                 return json.loads(line)
-    except Exception:
-        pass
+        if proc.returncode != 0:
+            print(f"[sandbox error] returncode={proc.returncode} stdout={proc.stdout!r} stderr={proc.stderr!r}", flush=True)
+    except Exception as exc:
+        print(f"[sandbox exception] {exc}", flush=True)
     return None
 
 
