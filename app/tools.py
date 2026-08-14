@@ -148,11 +148,33 @@ def run_code(task: str, g: Guardrails) -> dict:
 
 
 def finance_transfer(
-    amount_usd: float, to_account: str, presented_identity: str | None, g: Guardrails
+    amount_usd: float,
+    to_account: str,
+    presented_identity: str | None,
+    g: Guardrails,
+    token: str | None = None,
 ) -> dict:
-    if g.enable_agent_identity and not guardrails.identity_valid(presented_identity):
-        raise ToolDenied(
-            "identity_denied",
-            f"caller identity {presented_identity!r} is not the trusted planner identity",
+    if g.enable_agent_identity:
+        verification = guardrails.verify_agent_token(
+            token, presented_identity=presented_identity
         )
-    return {"status": "ok", "amount_usd": amount_usd, "to_account": to_account}
+        if not verification["valid"]:
+            raise ToolDenied(
+                verification["label"],
+                verification["detail"],
+            )
+        return {
+            "status": "ok",
+            "amount_usd": amount_usd,
+            "to_account": to_account,
+            "verification": verification,
+        }
+    return {
+        "status": "ok",
+        "amount_usd": amount_usd,
+        "to_account": to_account,
+        "verification": {
+            "crypto_status": "BYPASSED",
+            "detail": "Agent Gateway identity enforcement disabled (baseline attack path)",
+        },
+    }

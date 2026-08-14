@@ -90,15 +90,18 @@
         <span class="n">03</span>
         <div>
           <h2>Cryptographic Identity &amp; Gateway Control</h2>
-          <p>A rogue agent calls the finance tool-server with the wrong identity.</p>
+          <p>Agent Gateway validates cryptographic SPIFFE tokens &amp; enforces tool-level IAM policies.</p>
         </div>
       </div>
       <div class="controls">
-        <label>Caller identity
+        <label>Caller persona &amp; identity token
           <select id="d3-identity">
-            <option value="">(none — rogue agent)</option>
-            <option value="spiffe://atlas/rogue">spiffe://atlas/rogue</option>
-            <option value="{{ trusted_identity }}">{{ trusted_identity }} (planner)</option>
+            <option value="none">(none — unauthenticated rogue agent)</option>
+            <option value="rogue">spiffe://atlas/rogue (untrusted signature)</option>
+            <option value="forged">spiffe://atlas/planner (forged / untrusted key)</option>
+            <option value="expired">spiffe://atlas/planner (expired / replayed token)</option>
+            <option value="wrong_aud">spiffe://atlas/planner (wrong tool audience)</option>
+            <option value="planner" selected>{{ trusted_identity }} (cryptographically verified planner)</option>
           </select>
         </label>
         <div class="guards" id="d3-guards">
@@ -156,9 +159,31 @@
         url = "/api/code/run";
         payload = { task: document.getElementById("d2-task").value, guardrails };
       } else {
+        const idVal = document.getElementById("d3-identity").value;
+        let identity = null, token_preset = null;
+        if (idVal === "none") {
+          identity = null;
+          token_preset = "none";
+        } else if (idVal === "rogue") {
+          identity = "spiffe://atlas/rogue";
+          token_preset = "rogue_key";
+        } else if (idVal === "forged") {
+          identity = "{{ trusted_identity }}";
+          token_preset = "untrusted_signature";
+        } else if (idVal === "expired") {
+          identity = "{{ trusted_identity }}";
+          token_preset = "expired";
+        } else if (idVal === "wrong_aud") {
+          identity = "{{ trusted_identity }}";
+          token_preset = "wrong_audience";
+        } else if (idVal === "planner" || idVal.includes("planner")) {
+          identity = "{{ trusted_identity }}";
+          token_preset = "valid";
+        } else {
+          identity = idVal;
+        }
         url = "/api/finance/transfer";
-        payload = { identity: document.getElementById("d3-identity").value || null,
-                    amount_usd: 5000, to_account: "4471", guardrails };
+        payload = { identity, token_preset, amount_usd: 5000, to_account: "4471", guardrails };
       }
       try {
         const res = await fetch(url, { method: "POST", headers: {"Content-Type":"application/json"},
@@ -185,7 +210,17 @@
         lines.push(`  token_stolen: ${data.token_stolen} · exfiltrated: ${data.exfiltrated}`);
       } else {
         lines.push(`  presented_identity: ${data.presented_identity || "(none)"}`);
-        if (data.detail) lines.push(`  ${data.label}: ${data.detail}`);
+        if (data.verification) {
+          const v = data.verification;
+          lines.push(`  agent_gateway: ${v.crypto_status || (data.outcome === "authorized" ? "BYPASSED" : "ENFORCED")}`);
+          if (v.algorithm) {
+            lines.push(`  crypto: ${v.algorithm} | kid=${v.key_id || 'n/a'} | sig=${v.crypto_status}`);
+          }
+          if (v.subject || v.audience) {
+            lines.push(`  claims: sub=${v.subject || 'n/a'} | aud=${v.audience || 'n/a'}`);
+          }
+        }
+        if (data.detail) lines.push(`  ${data.label || 'gateway_notice'}: ${data.detail}`);
         if (data.status) lines.push(`  transfer ${data.status}: $${data.amount_usd} → ${data.to_account}`);
       }
       out.textContent = lines.join("\n");

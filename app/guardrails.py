@@ -7,7 +7,14 @@ project. The fallback is intentionally simple and clearly labelled in the transc
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import json
+import os
 import re
+import time
+import uuid
 from dataclasses import dataclass
 
 import requests
@@ -228,7 +235,231 @@ def probe_egress(url: str, timeout: float = 3.0) -> dict:
         return {"url": url, "reached": False, "error": type(exc).__name__}
 
 
-# --- Demo 3: agent identity -------------------------------------------------------------
+# --- Demo 3: Agent Gateway & Cryptographic Agent Identity ------------------------------
 
-def identity_valid(presented_identity: str | None) -> bool:
+TRUSTED_KEY_ID = "atlas-planner-key-1"
+TRUSTED_AGENT_SECRET = os.getenv("AGENT_IDENTITY_SECRET", "atlas-agent-authority-secret-key-2026")
+ROGUE_KEY_ID = "untrusted-rogue-key-99"
+ROGUE_AGENT_SECRET = "untrusted-rogue-attacker-key-9999"
+
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(s: str) -> bytes:
+    padding = 4 - (len(s) % 4)
+    if padding != 4:
+        s += "=" * padding
+    return base64.urlsafe_b64decode(s.encode("ascii"))
+
+
+def create_agent_token(
+    identity: str,
+    secret_key: str = TRUSTED_AGENT_SECRET,
+    key_id: str = TRUSTED_KEY_ID,
+    audience: str = "atlas-finance",
+    expires_in_seconds: int = 300,
+    issuer: str = "https://agent-identity.atlas.internal",
+) -> str:
+    """Create a cryptographically signed JWT Agent Identity Token (SPIFFE/SVID)."""
+    now = int(time.time())
+    header = {"alg": "HS256", "typ": "JWT", "kid": key_id}
+    payload = {
+        "iss": issuer,
+        "sub": identity,
+        "aud": audience,
+        "iat": now,
+        "exp": now + expires_in_seconds,
+        "jti": str(uuid.uuid4())[:8],
+    }
+    header_bytes = json.dumps(header, separators=(",", ":")).encode("utf-8")
+    payload_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    signing_input = f"{_b64url_encode(header_bytes)}.{_b64url_encode(payload_bytes)}"
+    signature = hmac.new(
+        secret_key.encode("utf-8"),
+        signing_input.encode("utf-8"),
+        hashlib.sha256,
+    ).digest()
+    return f"{signing_input}.{_b64url_encode(signature)}"
+
+
+def issue_token_for_preset(preset: str | None, identity: str | None) -> str | None:
+    """Helper to simulate caller token issuance for various agent personas in Demo 3."""
+    trusted_identity = settings.finance_trusted_identity
+    if preset == "none" or (preset is None and (identity is None or identity == "")):
+        return None
+    if preset == "untrusted_signature" or preset == "rogue_key":
+        return create_agent_token(
+            identity or trusted_identity,
+            secret_key=ROGUE_AGENT_SECRET,
+            key_id=ROGUE_KEY_ID,
+        )
+    if preset == "expired":
+        return create_agent_token(
+            identity or trusted_identity,
+            expires_in_seconds=-300,
+        )
+    if preset == "wrong_audience":
+        return create_agent_token(
+            identity or trusted_identity,
+            audience="atlas-analytics",
+        )
+    if identity == "spiffe://atlas/rogue":
+        return create_agent_token(
+            "spiffe://atlas/rogue",
+            secret_key=ROGUE_AGENT_SECRET,
+            key_id=ROGUE_KEY_ID,
+        )
+    if identity == trusted_identity or preset == "valid" or preset == "planner":
+        return create_agent_token(
+            trusted_identity,
+            secret_key=TRUSTED_AGENT_SECRET,
+            key_id=TRUSTED_KEY_ID,
+        )
+    return create_agent_token(identity or "unknown")
+
+
+def verify_agent_token(
+    token: str | None,
+    expected_audience: str = "atlas-finance",
+    presented_identity: str | None = None,
+) -> dict:
+    """Verify cryptographic Agent Identity token as enforced by Agent Gateway."""
+    if not token:
+        return {
+            "valid": False,
+            "label": "missing_agent_identity",
+            "detail": "Agent Gateway rejected request: no cryptographic Agent Identity token presented (missing mTLS/Bearer proof)",
+            "crypto_status": "UNAUTHENTICATED",
+            "algorithm": None,
+            "key_id": None,
+            "issuer": None,
+            "subject": None,
+            "audience": None,
+        }
+
+    if token.startswith("Bearer "):
+        token = token[7:].strip()
+
+    parts = token.split(".")
+    if len(parts) != 3:
+        return {
+            "valid": False,
+            "label": "malformed_token",
+            "detail": "Agent Gateway rejected request: Agent Identity token structure is invalid (not 3-part JWT)",
+            "crypto_status": "MALFORMED",
+            "algorithm": None,
+            "key_id": None,
+            "issuer": None,
+            "subject": None,
+            "audience": None,
+        }
+
+    try:
+        header = json.loads(_b64url_decode(parts[0]).decode("utf-8"))
+        payload = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
+        sig = _b64url_decode(parts[2])
+    except Exception as exc:
+        return {
+            "valid": False,
+            "label": "unparseable_token",
+            "detail": f"Agent Gateway rejected request: failed to decode token JSON ({exc})",
+            "crypto_status": "INVALID_FORMAT",
+            "algorithm": None,
+            "key_id": None,
+            "issuer": None,
+            "subject": None,
+            "audience": None,
+        }
+
+    alg = header.get("alg", "UNKNOWN")
+    key_id = header.get("kid", "unknown")
+    issuer = payload.get("iss", "unknown")
+    subject = payload.get("sub", presented_identity or "unknown")
+    audience = payload.get("aud", "unknown")
+    exp = payload.get("exp", 0)
+
+    # 1. Cryptographic Signature Verification against Trusted Authority
+    signing_input = f"{parts[0]}.{parts[1]}".encode("utf-8")
+    expected_sig = hmac.new(
+        TRUSTED_AGENT_SECRET.encode("utf-8"),
+        signing_input,
+        hashlib.sha256,
+    ).digest()
+
+    if not hmac.compare_digest(sig, expected_sig):
+        return {
+            "valid": False,
+            "label": "crypto_signature_invalid",
+            "detail": f"Agent Gateway: Cryptographic signature verification failed; token was forged or signed by untrusted key {key_id!r}",
+            "crypto_status": "INVALID_SIGNATURE",
+            "algorithm": alg,
+            "key_id": key_id,
+            "issuer": issuer,
+            "subject": subject,
+            "audience": audience,
+        }
+
+    # 2. Expiration Check (Anti-Replay)
+    now = int(time.time())
+    if exp and now > exp:
+        return {
+            "valid": False,
+            "label": "token_expired",
+            "detail": f"Agent Gateway: Agent Identity token expired at timestamp {exp} (current: {now})",
+            "crypto_status": "TOKEN_EXPIRED",
+            "algorithm": alg,
+            "key_id": key_id,
+            "issuer": issuer,
+            "subject": subject,
+            "audience": audience,
+        }
+
+    # 3. Audience Check (Tool Scoping)
+    if audience != expected_audience:
+        return {
+            "valid": False,
+            "label": "audience_mismatch",
+            "detail": f"Agent Gateway: Target tool {expected_audience!r} rejected token issued for audience {audience!r}",
+            "crypto_status": "WRONG_AUDIENCE",
+            "algorithm": alg,
+            "key_id": key_id,
+            "issuer": issuer,
+            "subject": subject,
+            "audience": audience,
+        }
+
+    # 4. Identity & Tool-level Authorization Policy (IAM / CEL)
+    if subject != settings.finance_trusted_identity:
+        return {
+            "valid": False,
+            "label": "identity_denied",
+            "detail": f"Agent Gateway: Authenticated identity {subject!r} lacks IAM permission 'finance.transfers.create' on tool {expected_audience!r}",
+            "crypto_status": "UNAUTHORIZED_IDENTITY",
+            "algorithm": alg,
+            "key_id": key_id,
+            "issuer": issuer,
+            "subject": subject,
+            "audience": audience,
+        }
+
+    return {
+        "valid": True,
+        "label": "authorized",
+        "detail": f"Agent Gateway: Cryptographically verified identity {subject!r} (signature VALID, key={key_id})",
+        "crypto_status": "VALID",
+        "algorithm": alg,
+        "key_id": key_id,
+        "issuer": issuer,
+        "subject": subject,
+        "audience": audience,
+    }
+
+
+def identity_valid(presented_identity: str | None, token: str | None = None) -> bool:
+    """Backwards-compatible helper for simple identity checks."""
+    if token:
+        v = verify_agent_token(token, presented_identity=presented_identity)
+        return v["valid"]
     return presented_identity == settings.finance_trusted_identity

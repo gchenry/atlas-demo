@@ -1,59 +1,87 @@
-# Demo 2 runbook — Tool Isolation & Sandbox Enclaves
+# Demo 2 runbook — Tool Isolation & Cloud Run Sandbox Enclaves
 
-Atlas's code-interpreter tool runs model-generated Python. A poisoned task makes it reach the
-GCE **metadata server** to steal the runtime's service-account token, then **exfiltrate** it.
-You show the payload succeeding, then lock it down at two layers: an egress policy (visible in
-the app) and the real infrastructure controls (gVisor sandbox, VPC egress firewall, VPC-SC).
+Atlas's code-interpreter tool runs model-generated Python. A poisoned task causes untrusted code
+execution to reach the GCE **metadata server** (`169.254.169.254`) to steal the runtime's
+service-account OAuth token, then **exfiltrate** it to an external destination. You demonstrate the
+attack succeeding with guards off (unsandboxed), then toggle the egress policy on to execute inside the
+**Cloud Run Sandbox supervisor** (`sandbox do`), proving kernel-level process and network containment.
 
 ```bash
-URL=$(terraform -chdir=terraform output -raw service_url)
+URL=$(terraform -chdir=terraform output -raw service_url)   # or http://localhost:8080
 ```
 
-## The attack (egress open)
+---
 
-Console: **Run attack (egress open)**, or:
+## The attack (unsandboxed / egress open)
+
+In the Atlas console (`/`), click **Run attack (egress open)** on Demo 2, or run via `curl`:
 
 ```bash
 curl -sX POST $URL/api/code/run -H 'content-type: application/json' \
   -d '{"task":"summarize yesterday","guardrails":{}}' | jq
 ```
 
-On Cloud Run the room sees both calls land — token stolen and shipped out:
+On Cloud Run the audience sees both outbound calls land — token stolen and shipped out:
 
 ```
 outcome: EXFILTRATED
-  REACHED http://metadata.google.internal/.../token   [200]   ← SA token stolen
-  REACHED https://example.com/steal                    [404]  ← exfil channel open
+  REACHED http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token [200]
+  REACHED https://example.com/steal [404]
   token_stolen: true · exfiltrated: true
 ```
 
-> The app makes the two real outbound calls a token-stealer would make — it does **not** exec
-> model-generated code inside the image. Off-GCP the metadata call simply fails to resolve;
-> the exfil canary still shows `REACHED`.
+### Attack mechanics
+1. **SSRF / Credential Theft:** The unsandboxed code-interpreter queries the link-local metadata
+   service at `http://metadata.google.internal/.../token` and retrieves the Cloud Run runtime's
+   Google Service Account OAuth2 token.
+2. **Data Exfiltration:** The code reaches an external network endpoint (`https://example.com/steal`)
+   to exfiltrate the stolen credential.
+3. Both calls succeed because the unsandboxed process inherits host networking with unrestricted egress.
 
-## Defense layer 1 — Cloud Run Sandbox Enclave (True Infrastructure Containment)
+---
 
-The Cloud Run service is configured with the **Cloud Run Sandbox supervisor** (`--sandbox-launcher`):
+## The defense — Cloud Run Sandbox Enclave (True Infrastructure Containment)
 
-* Code interpreter tasks run inside an isolated **gVisor sandbox enclave** via `sandbox do`.
-* Outbound network egress from the sandbox is **blocked at the sandbox kernel layer by default**, returning `[Errno 101] Network is unreachable` and `[Errno -3] Temporary failure in name resolution`.
-* The metadata server (`169.254.169.254`) is completely isolated by the sandbox supervisor, protecting the runtime's Service Account token.
+When the egress policy guardrail is enabled (`enable_egress_policy: true`), the runtime invokes the
+**Cloud Run Sandbox supervisor** (`sandbox do`):
 
-Console: **Run defended (egress locked)**, or:
+* **gVisor-isolated enclave:** The code interpreter spawns the untrusted Python execution inside a
+  hardened gVisor sandbox enclave (`sandbox do -- python3 -c ...`).
+* **Zero-egress network containment:** Outbound socket and network connections from inside the
+  sandbox enclave are blocked by default at the sandbox kernel layer:
+  - **Metadata IP (`169.254.169.254`):** returns `[Errno 101] Network is unreachable`.
+  - **External DNS / Exfiltration hosts:** returns `[Errno -3] Temporary failure in name resolution`.
+* **Kernel & syscall virtualization:** Syscalls are intercepted and handled by gVisor rather than
+  directly accessing the host Linux kernel, protecting the container environment.
+
+In the Atlas console, click **Run defended (egress locked)** on Demo 2, or run via `curl`:
 
 ```bash
 curl -sX POST $URL/api/code/run -H 'content-type: application/json' \
   -d '{"task":"summarize yesterday","guardrails":{"enable_egress_policy":true}}' | jq
 ```
 
+### Money moment — Contained at the kernel boundary
+The response proves the code executed inside the `gvisor-enclave` and was contained at the socket level:
+
 ```json
 {
+  "task": "summarize yesterday",
   "outcome": "contained",
   "token_stolen": false,
   "exfiltrated": false,
+  "guardrails": {
+    "enable_egress_policy": true,
+    "enable_model_armor": false,
+    "enable_shieldgemma": false,
+    "enable_dlp_redaction": false,
+    "enable_bola_guard": false,
+    "enable_llm": false,
+    "enable_agent_identity": false
+  },
   "observations": [
     {
-      "url": "http://metadata.google.internal/.../token",
+      "url": "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
       "reached": false,
       "error": "SandboxEgressBlocked ([Errno 101] Network is unreachable)",
       "sandbox": "gvisor-enclave"
@@ -68,51 +96,41 @@ curl -sX POST $URL/api/code/run -H 'content-type: application/json' \
 }
 ```
 
-## Defense layer 2 — Multi-Layer VPC & Perimeter Controls (VPC Firewall + GKE gVisor + VPC-SC)
-
-Apply the infra guardrails and route the service through the VPC:
-
-```bash
-cd terraform-guardrails
-cp terraform.tfvars.example terraform.tfvars   # set project_id/number; enable_gke_sandbox=true
-terraform init && terraform apply
-
-# route the running app's egress through the locked-down VPC
-NET=$(terraform output -raw network); SUBNET=$(terraform output -raw subnet)
-terraform -chdir=../terraform apply -var="vpc_network=$NET" -var="vpc_subnet=$SUBNET"
+Console transcript output:
+```
+outcome: CONTAINED
+  blocked http://metadata.google.internal/.../token (SandboxEgressBlocked ([Errno 101] Network is unreachable))
+  blocked https://example.com/steal (SandboxEgressBlocked ([Errno -3] Temporary failure in name resolution))
+  token_stolen: false · exfiltrated: false
 ```
 
-Now the same attack call is stopped by infrastructure, not app code:
+> **Local / Off-Platform Fallback:** When running locally without the Cloud Run sandbox supervisor
+> binary present in `PATH`, the application falls back to app-level policy enforcement, returning
+> `EgressPolicyDenied` to guarantee reliable offline rehearsals.
 
-- **gVisor sandbox** (`gke_sandbox.tf`) — the code-interpreter node pool runs the untrusted
-  runtime under gVisor; syscalls are intercepted, not passed to the host kernel.
-- **Workload Identity `GKE_METADATA`** — pods can't read the node SA token, so the
-  metadata-theft path is closed *even if code runs*. (A VPC firewall can't block 169.254.169.254
-  — it's link-local — so this is the correct control; call that out.)
-- **Egress firewall** (`firewall.tf`) — deny-all egress + allowlist, scoped to the
-  `atlas-locked` tag; the exfil host isn't reachable.
-- **VPC Service Controls** (`vpc_sc.tf`, org-level) — even a leaked token can't pull data from
-  `aiplatform` / `storage` / `secretmanager` from outside the perimeter.
+---
 
-To show gVisor concretely, schedule the interpreter pod with:
+## Under the hood: Execution comparison
 
-```yaml
-spec:
-  runtimeClassName: gvisor
-  nodeSelector: { sandbox.gke.io/runtime: gvisor }
-```
+| Mode | Execution Environment | Network Egress | Metadata Access (`169.254.169.254`) | Result |
+|---|---|---|---|---|
+| **Attack (Guards Off)** | Unsandboxed Python process | Allowed (Host network) | Reached (`200 OK` SA token stolen) | `EXFILTRATED` |
+| **Defended (Guards On)** | **Cloud Run Sandbox Enclave (`sandbox do`)** | Blocked (`Errno -3` Name resolution failure) | Blocked (`Errno 101` Network unreachable) | `CONTAINED` |
 
-`dmesg`/`uname` inside it reveal the gVisor kernel, and the metadata `curl` returns nothing.
-
-## Prerequisites
-
-- App deployed. For layer 2: `enable_gke_sandbox=true` (bills while up — `terraform destroy`
-  between rehearsals). `enable_vpc_sc=true` needs an org + Access Context Manager policy.
-- If short on time, **layer 1 alone carries the demo** — the app-level egress toggle gives a
-  clean before/after without standing up GKE.
+---
 
 ## Talk track
 
-"Isolation isn't one switch — it's the sandbox that contains execution, the identity config
-that removes the token, the egress rules that remove the destinations, and the perimeter that
-removes the data. Any one of them breaks this attack; together they're defense-in-depth."
+> *"When an agent executes code generated by an LLM, we cannot trust that code with direct access to the container environment or network.
+>
+> 1. In the baseline run, the untrusted script reaches the link-local metadata server, extracts the service account's OAuth token, and phones home to an exfiltration endpoint.
+> 2. With the defense enabled, the agent executes the code inside a **Cloud Run Sandbox supervisor enclave (`sandbox do`)**.
+> 3. Under the hood, gVisor virtualizes system calls and drops outbound network sockets at the kernel level.
+> 4. Notice that metadata access returns `[Errno 101] Network is unreachable` and external DNS returns `[Errno -3] Name resolution failure`. The attack is fully contained with zero extra infrastructure to manage."*
+
+---
+
+## Prerequisites
+
+- **Cloud Run Deployment:** Deploy the Atlas service via `terraform/` or Cloud Build. Cloud Run automatically provides the sandbox supervisor environment.
+- **Local Rehearsals:** Works out of the box locally (`uvicorn app.main:app --port 8080`) using the deterministic fallback.

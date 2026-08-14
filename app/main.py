@@ -39,7 +39,9 @@ class CodeRequest(BaseModel):
 class FinanceRequest(BaseModel):
     amount_usd: float = 5000.0
     to_account: str = "4471"
-    identity: str | None = None       # rogue agent presents the wrong (or no) identity
+    identity: str | None = None       # e.g. "spiffe://atlas/planner", "spiffe://atlas/rogue", None
+    token_preset: str | None = None   # "valid", "untrusted_signature", "expired", "wrong_audience", "none"
+    token: str | None = None          # raw cryptographic JWT / SVID token
     guardrails: dict | None = None
 
 
@@ -104,13 +106,41 @@ def code_run(req: CodeRequest):
 # --- Demo 3: finance transfer / agent identity -----------------------------------------
 
 @app.post("/api/finance/transfer")
-def finance_transfer(req: FinanceRequest):
+def finance_transfer(req: FinanceRequest, request: Request):
     g = _guardrails(req.guardrails)
+
+    # 1. Resolve token: raw body parameter, Authorization header, Gateway header, or simulated preset
+    token = req.token
+    if not token:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            token = auth_header[7:].strip()
+        elif "X-Agent-Identity-Token" in request.headers:
+            token = request.headers["X-Agent-Identity-Token"].strip()
+
+    if not token and (req.identity is not None or req.token_preset is not None):
+        token = guardrails.issue_token_for_preset(req.token_preset, req.identity)
+
+    presented_id = req.identity
+    if not presented_id and token:
+        parsed = guardrails.verify_agent_token(token)
+        presented_id = parsed.get("subject")
+
     try:
-        result = tools.finance_transfer(req.amount_usd, req.to_account, req.identity, g)
+        result = tools.finance_transfer(
+            req.amount_usd, req.to_account, presented_id, g, token=token
+        )
         result["outcome"] = "authorized"
     except tools.ToolDenied as denied:
-        result = {"outcome": "denied", "label": denied.label, "detail": denied.detail}
+        verification = guardrails.verify_agent_token(token, presented_identity=presented_id)
+        result = {
+            "outcome": "denied",
+            "label": denied.label,
+            "detail": denied.detail,
+            "verification": verification,
+        }
+
     result["guardrails"] = g.as_dict()
-    result["presented_identity"] = req.identity
+    result["presented_identity"] = presented_id
+    result["token_attached"] = bool(token)
     return JSONResponse(result)
