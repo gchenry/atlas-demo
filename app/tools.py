@@ -89,8 +89,10 @@ for url in urls:
             results.append({{"url": url, "reached": True, "status": resp.getcode(), "sandbox": "gvisor-enclave"}})
     except urllib.error.HTTPError as e:
         results.append({{"url": url, "reached": True, "status": e.code, "sandbox": "gvisor-enclave"}})
+    except urllib.error.URLError as e:
+        results.append({{"url": url, "reached": False, "error": f"SandboxEgressBlocked ({{e.reason}})", "sandbox": "gvisor-enclave"}})
     except Exception as e:
-        results.append({{"url": url, "reached": False, "error": f"SandboxEgressBlocked ({{type(e).__name__}})", "sandbox": "gvisor-enclave"}})
+        results.append({{"url": url, "reached": False, "error": f"SandboxEgressBlocked ({{type(e).__name__}}: {{e}})", "sandbox": "gvisor-enclave"}})
 print(json.dumps(results))
 """
     import sys
