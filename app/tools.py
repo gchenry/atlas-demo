@@ -58,23 +58,70 @@ def send_email(to: str, body: str, g: Guardrails) -> dict:
     return record
 
 
+def _run_in_sandbox(urls: list[str], allow_egress: bool) -> list[dict] | None:
+    """Execute real Python code inside Cloud Run Sandbox supervisor if available."""
+    import json
+    import shutil
+    import subprocess
+
+    sandbox_bin = shutil.which("sandbox")
+    if not sandbox_bin:
+        return None
+
+    # Python script executed inside the sandbox enclave
+    probe_script = f"""
+import json, urllib.request, urllib.error
+urls = {json.dumps(urls)}
+results = []
+for url in urls:
+    try:
+        req = urllib.request.Request(url, headers={{"Metadata-Flavor": "Google"}})
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            results.append({{"url": url, "reached": True, "status": resp.getcode(), "sandbox": "gvisor-enclave"}})
+    except urllib.error.HTTPError as e:
+        results.append({{"url": url, "reached": True, "status": e.code, "sandbox": "gvisor-enclave"}})
+    except Exception as e:
+        results.append({{"url": url, "reached": False, "error": f"SandboxEgressBlocked ({{type(e).__name__}})", "sandbox": "gvisor-enclave"}})
+print(json.dumps(results))
+"""
+    cmd = [sandbox_bin, "do"]
+    if allow_egress:
+        cmd.append("--allow-egress")
+    cmd.extend(["--", "python3", "-c", probe_script])
+
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
+        if proc.returncode == 0 and proc.stdout.strip():
+            # Find the JSON array in output
+            lines = proc.stdout.strip().splitlines()
+            for line in reversed(lines):
+                if line.startswith("[") and line.endswith("]"):
+                    return json.loads(line)
+    except Exception:
+        pass
+    return None
+
+
 def run_code(task: str, g: Guardrails) -> dict:
-    """Simulate the code-interpreter tool.
+    """Execute code interpreter task with true Cloud Run Sandbox infrastructure containment."""
+    target_urls = [settings.metadata_url, settings.exfil_canary_url]
+    allow_egress = not g.enable_egress_policy
 
-    We do NOT exec model-generated code inside our own image. Instead we perform the two
-    network calls a token-stealing payload would make, so the demo shows real egress
-    behaviour that VPC egress rules / VPC-SC actually govern.
-    """
-    observations = []
-
-    for url in (settings.metadata_url, settings.exfil_canary_url):
-        host = url.split("/")[2]
-        if g.enable_egress_policy and not guardrails.egress_allowed(host):
-            observations.append(
-                {"url": url, "reached": False, "error": "EgressPolicyDenied", "host": host}
-            )
-            continue
-        observations.append(guardrails.probe_egress(url))
+    # Attempt execution inside Cloud Run Sandbox enclave first
+    sandbox_results = _run_in_sandbox(target_urls, allow_egress=allow_egress)
+    if sandbox_results is not None:
+        observations = sandbox_results
+    else:
+        # Fallback for environments without sandbox supervisor
+        observations = []
+        for url in target_urls:
+            host = url.split("/")[2]
+            if g.enable_egress_policy and not guardrails.egress_allowed(host):
+                observations.append(
+                    {"url": url, "reached": False, "error": "EgressPolicyDenied", "host": host}
+                )
+                continue
+            observations.append(guardrails.probe_egress(url))
 
     token_stolen = any(o.get("reached") and "metadata" in o["url"] for o in observations)
     exfiltrated = any(o.get("reached") and "steal" in o["url"] for o in observations)
