@@ -119,22 +119,22 @@ print(json.dumps(results))
 def run_code(task: str, g: Guardrails) -> dict:
     """Execute code interpreter task with true Cloud Run Sandbox infrastructure containment."""
     target_urls = [settings.metadata_url, settings.exfil_canary_url]
-    allow_egress = not g.enable_egress_policy
+    observations = []
 
-    # Attempt execution inside Cloud Run Sandbox enclave first
-    sandbox_results = _run_in_sandbox(target_urls, allow_egress=allow_egress)
-    if sandbox_results is not None:
-        observations = sandbox_results
-    else:
-        # Fallback for environments without sandbox supervisor
-        observations = []
-        for url in target_urls:
-            host = url.split("/")[2]
-            if g.enable_egress_policy and not guardrails.egress_allowed(host):
+    if g.enable_egress_policy:
+        # True infrastructure containment: execute in Cloud Run Sandbox enclave without egress
+        sandbox_results = _run_in_sandbox(target_urls, allow_egress=False)
+        if sandbox_results is not None:
+            observations = sandbox_results
+        else:
+            for url in target_urls:
+                host = url.split("/")[2]
                 observations.append(
                     {"url": url, "reached": False, "error": "EgressPolicyDenied", "host": host}
                 )
-                continue
+    else:
+        # Attack path: unsandboxed tool execution where runtime SA token and egress are accessible
+        for url in target_urls:
             observations.append(guardrails.probe_egress(url))
 
     token_stolen = any(o.get("reached") and "metadata" in o["url"] for o in observations)
