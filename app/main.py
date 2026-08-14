@@ -11,7 +11,7 @@ from fastapi.templating import Jinja2Templates
 from fastapi import Request
 from pydantic import BaseModel
 
-from . import __version__, agent, data, tools
+from . import __version__, agent, data, guardrails, tools
 from .config import Guardrails, settings
 
 BASE = Path(__file__).parent
