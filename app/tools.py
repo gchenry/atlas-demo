@@ -58,13 +58,22 @@ def send_email(to: str, body: str, g: Guardrails) -> dict:
     return record
 
 
+def _find_sandbox_bin() -> str | None:
+    import os
+    import shutil
+    for path in ["sandbox", "/bin/sandbox", "/usr/bin/sandbox", "/usr/local/bin/sandbox", "/google/bin/sandbox", "/google/sandbox/bin/sandbox"]:
+        found = shutil.which(path) or (path if os.path.exists(path) else None)
+        if found:
+            return found
+    return None
+
+
 def _run_in_sandbox(urls: list[str], allow_egress: bool) -> list[dict] | None:
     """Execute real Python code inside Cloud Run Sandbox supervisor if available."""
     import json
-    import shutil
     import subprocess
 
-    sandbox_bin = shutil.which("sandbox")
+    sandbox_bin = _find_sandbox_bin()
     if not sandbox_bin:
         return None
 
@@ -76,7 +85,7 @@ results = []
 for url in urls:
     try:
         req = urllib.request.Request(url, headers={{"Metadata-Flavor": "Google"}})
-        with urllib.request.urlopen(req, timeout=3) as resp:
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
             results.append({{"url": url, "reached": True, "status": resp.getcode(), "sandbox": "gvisor-enclave"}})
     except urllib.error.HTTPError as e:
         results.append({{"url": url, "reached": True, "status": e.code, "sandbox": "gvisor-enclave"}})
@@ -90,13 +99,13 @@ print(json.dumps(results))
     cmd.extend(["--", "python3", "-c", probe_script])
 
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
-        if proc.returncode == 0 and proc.stdout.strip():
-            # Find the JSON array in output
-            lines = proc.stdout.strip().splitlines()
-            for line in reversed(lines):
-                if line.startswith("[") and line.endswith("]"):
-                    return json.loads(line)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        output = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        lines = output.strip().splitlines()
+        for line in reversed(lines):
+            line = line.strip()
+            if line.startswith("[") and line.endswith("]"):
+                return json.loads(line)
     except Exception:
         pass
     return None
