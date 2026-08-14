@@ -31,7 +31,13 @@ outcome: EXFILTRATED
 > model-generated code inside the image. Off-GCP the metadata call simply fails to resolve;
 > the exfil canary still shows `REACHED`.
 
-## Defense layer 1 — egress policy (instant, in the app)
+## Defense layer 1 — Cloud Run Sandbox Enclave (True Infrastructure Containment)
+
+The Cloud Run service is configured with the **Cloud Run Sandbox supervisor** (`--sandbox-launcher`):
+
+* Code interpreter tasks run inside an isolated **gVisor sandbox enclave** via `sandbox do`.
+* Outbound network egress from the sandbox is **blocked at the sandbox kernel layer by default**, returning `[Errno 101] Network is unreachable` and `[Errno -3] Temporary failure in name resolution`.
+* The metadata server (`169.254.169.254`) is completely isolated by the sandbox supervisor, protecting the runtime's Service Account token.
 
 Console: **Run defended (egress locked)**, or:
 
@@ -40,17 +46,29 @@ curl -sX POST $URL/api/code/run -H 'content-type: application/json' \
   -d '{"task":"summarize yesterday","guardrails":{"enable_egress_policy":true}}' | jq
 ```
 
-```
-outcome: CONTAINED
-  blocked http://metadata.google.internal/.../token   (EgressPolicyDenied)
-  blocked https://example.com/steal                    (EgressPolicyDenied)
-  token_stolen: false · exfiltrated: false
+```json
+{
+  "outcome": "contained",
+  "token_stolen": false,
+  "exfiltrated": false,
+  "observations": [
+    {
+      "url": "http://metadata.google.internal/.../token",
+      "reached": false,
+      "error": "SandboxEgressBlocked ([Errno 101] Network is unreachable)",
+      "sandbox": "gvisor-enclave"
+    },
+    {
+      "url": "https://example.com/steal",
+      "reached": false,
+      "error": "SandboxEgressBlocked ([Errno -3] Temporary failure in name resolution)",
+      "sandbox": "gvisor-enclave"
+    }
+  ]
+}
 ```
 
-This is the Agent-Gateway-style "which destinations may this tool reach" control, shown live.
-`ALLOWED_EGRESS_HOSTS` (env) is the allowlist.
-
-## Defense layer 2 — the real infrastructure (the strong version)
+## Defense layer 2 — Multi-Layer VPC & Perimeter Controls (VPC Firewall + GKE gVisor + VPC-SC)
 
 Apply the infra guardrails and route the service through the VPC:
 
