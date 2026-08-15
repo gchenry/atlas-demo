@@ -3,7 +3,13 @@
 This demo opens a deliberately-bad pull request and watches the security pipeline catch it before and after deployment. The bad changes live on the **`demo/bad-pr`** branch; `main` is clean.
 
 ```bash
-URL=$(terraform -chdir=terraform output -raw service_url)   # or https://atlas-agent-vkg64emimq-uc.a.run.app
+# Automatically discover the active Project ID and Cloud Run Service URL
+export PROJECT_ID=$(gcloud config get-value project 2>/dev/null)
+export URL=$(terraform -chdir=terraform output -raw service_url 2>/dev/null \
+  || gcloud run services describe atlas-agent --region=us-central1 --format='value(status.url)' 2>/dev/null \
+  || echo "http://localhost:8080")
+
+echo "Project: $PROJECT_ID | Service URL: $URL"
 ```
 
 ---
@@ -13,7 +19,7 @@ URL=$(terraform -chdir=terraform output -raw service_url)   # or https://atlas-a
 To show *how* CI/CD governance and shift-left agent security are implemented:
 
 ### A. Automated AI Code Reviewer (`.github/workflows/gemini-review.yml:L1-37`)
-* **File:** [`.github/workflows/gemini-review.yml`](file:///usr/local/google/home/gchenry/Projects/atlas/.github/workflows/gemini-review.yml#L1-L37)
+* **File:** [`.github/workflows/gemini-review.yml`](../.github/workflows/gemini-review.yml#L1-L37)
 * **How it works:** Triggers on pull requests, using Gemini CLI to inspect diffs specifically for agent security anti-patterns:
 ```yaml
 # .github/workflows/gemini-review.yml:24-36

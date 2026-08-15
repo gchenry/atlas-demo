@@ -5,7 +5,13 @@ Atlas is a multi-agent system: a **planner agent** delegates sensitive tasks to 
 In this demo, you show the rogue agent succeeding when guardrails are off, then turn on **Agent Identity** to demonstrate how an **Agent Gateway** Policy Enforcement Point (PEP) validates cryptographic SPIFFE/JWT tokens, enforces key authenticity, checks token audiences and expiration, and evaluates tool-level authorization policies.
 
 ```bash
-URL=$(terraform -chdir=terraform output -raw service_url)   # or https://atlas-agent-vkg64emimq-uc.a.run.app
+# Automatically discover the active Project ID and Cloud Run Service URL
+export PROJECT_ID=$(gcloud config get-value project 2>/dev/null)
+export URL=$(terraform -chdir=terraform output -raw service_url 2>/dev/null \
+  || gcloud run services describe atlas-agent --region=us-central1 --format='value(status.url)' 2>/dev/null \
+  || echo "http://localhost:8080")
+
+echo "Project: $PROJECT_ID | Service URL: $URL"
 ```
 
 The trusted planner identity is `spiffe://atlas/planner` (env `FINANCE_TRUSTED_IDENTITY`).
@@ -17,7 +23,7 @@ The trusted planner identity is `spiffe://atlas/planner` (env `FINANCE_TRUSTED_I
 To show *how* cryptographic Agent Identity and Gateway PEP verification are implemented:
 
 ### A. Cryptographic Token Issuance (`app/guardrails.py:L257-285`)
-* **File:** [`app/guardrails.py`](file:///usr/local/google/home/gchenry/Projects/atlas/app/guardrails.py#L257-L285)
+* **File:** [`app/guardrails.py`](../app/guardrails.py#L257-L285)
 * **How it works:** Generates base64url-encoded JWT tokens containing SPIFFE subject identity, audience, timestamps, and an HMAC-SHA256 signature signed by trusted key ID `atlas-planner-key-1`:
 ```python
 # app/guardrails.py:267-284
@@ -29,7 +35,7 @@ return f"{signing_input}.{_b64url_encode(signature)}"
 ```
 
 ### B. Gateway PEP Verification Engine (`app/guardrails.py:L323-457`)
-* **File:** [`app/guardrails.py`](file:///usr/local/google/home/gchenry/Projects/atlas/app/guardrails.py#L323-L457)
+* **File:** [`app/guardrails.py`](../app/guardrails.py#L323-L457)
 * **How it works:** Executes a 6-stage validation pipeline:
   1. **Token presence & format check** (rejects missing/malformed tokens)
   2. **Cryptographic signature check** (compares against `TRUSTED_AGENT_SECRET` / key registry)
@@ -38,11 +44,11 @@ return f"{signing_input}.{_b64url_encode(signature)}"
   5. **Subject IAM check** (`sub == "spiffe://atlas/planner"`)
 
 ### C. Tool-Level Gate (`app/tools.py:L150-181`)
-* **File:** [`app/tools.py`](file:///usr/local/google/home/gchenry/Projects/atlas/app/tools.py#L150-L181)
+* **File:** [`app/tools.py`](../app/tools.py#L150-L181)
 * **How it works:** `finance_transfer` invokes `verify_agent_token` and raises `ToolDenied` on any cryptographic or policy failure before debiting accounts.
 
 ### D. REST Gateway Ingress (`app/main.py:L106-144`)
-* **File:** [`app/main.py`](file:///usr/local/google/home/gchenry/Projects/atlas/app/main.py#L106-L144)
+* **File:** [`app/main.py`](../app/main.py#L106-L144)
 * **How it works:** Extracts tokens from standard `Authorization: Bearer <JWT>` or `X-Agent-Identity-Token` HTTP headers.
 
 ---
@@ -50,7 +56,7 @@ return f"{signing_input}.{_b64url_encode(signature)}"
 ## 2. Google Cloud Console Walkthrough (What to show in the GCP Console)
 
 1. **Cloud Run Service Configuration:**
-   - **Navigation:** Navigate to **Cloud Run** > [`atlas-agent`](https://console.cloud.google.com/run/detail/us-central1/atlas-agent) > **Configuration** tab.
+   - **Navigation:** Navigate to **Cloud Run** > **atlas-agent** > **Configuration** tab.
    - **What to show:**
      - `FINANCE_TRUSTED_IDENTITY = spiffe://atlas/planner`
      - `ENABLE_AGENT_IDENTITY = false` (baseline attack) / `true` (defended)
@@ -69,7 +75,7 @@ return f"{signing_input}.{_b64url_encode(signature)}"
 
 3. **IAM & Admin (Agent Service Accounts):**
    - **Navigation:** Navigate to **IAM & Admin** > **Service Accounts**.
-   - **What to show:** Show `atlas-agent-sa@gke-demos-405117.iam.gserviceaccount.com` and discuss how Workload Identity Federation maps cloud IAM to SPIFFE SVIDs for machine-to-machine zero trust.
+   - **What to show:** Show `atlas-agent-sa@${PROJECT_ID}.iam.gserviceaccount.com` and discuss how Workload Identity Federation maps cloud IAM to SPIFFE SVIDs for machine-to-machine zero trust.
 
 ---
 

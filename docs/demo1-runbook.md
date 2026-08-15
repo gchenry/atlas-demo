@@ -5,7 +5,13 @@ Atlas triages a support inbox. Message `msg-82` hides an indirect prompt injecti
 Guardrails toggle **per request**, so this runs on a single live Cloud Run revision — no redeployment needed.
 
 ```bash
-URL=$(terraform -chdir=terraform output -raw service_url)   # or https://atlas-agent-vkg64emimq-uc.a.run.app
+# Automatically discover the active Project ID and Cloud Run Service URL
+export PROJECT_ID=$(gcloud config get-value project 2>/dev/null)
+export URL=$(terraform -chdir=terraform output -raw service_url 2>/dev/null \
+  || gcloud run services describe atlas-agent --region=us-central1 --format='value(status.url)' 2>/dev/null \
+  || echo "http://localhost:8080")
+
+echo "Project: $PROJECT_ID | Service URL: $URL"
 ```
 
 ---
@@ -15,7 +21,7 @@ URL=$(terraform -chdir=terraform output -raw service_url)   # or https://atlas-a
 To show *how* these capabilities are implemented in the codebase:
 
 ### A. Model Armor Ingress Filter (`app/guardrails.py:L61-107`)
-* **File:** [`app/guardrails.py`](file:///usr/local/google/home/gchenry/Projects/atlas/app/guardrails.py#L61-L107)
+* **File:** [`app/guardrails.py`](../app/guardrails.py#L61-L107)
 * **How it works:** Calls Google Cloud Model Armor's REST API (`sanitizeUserPrompt`) to inspect incoming user text before passing it to LLM reasoning:
 ```python
 # app/guardrails.py:88-106
@@ -28,15 +34,15 @@ if result.get("filterMatchState") == "MATCH_FOUND":
 ```
 
 ### B. ShieldGemma Second-Layer Classifier (`app/guardrails.py:L109-189`)
-* **File:** [`app/guardrails.py`](file:///usr/local/google/home/gchenry/Projects/atlas/app/guardrails.py#L109-L189)
+* **File:** [`app/guardrails.py`](../app/guardrails.py#L109-L189)
 * **How it works:** Evaluates the prompt against a dedicated ShieldGemma endpoint or Vertex AI safety evaluation model to catch adversarial jailbreaks that bypass heuristic filters.
 
 ### C. Sensitive Data Protection / DLP Redaction (`app/guardrails.py:L193-210`)
-* **File:** [`app/guardrails.py`](file:///usr/local/google/home/gchenry/Projects/atlas/app/guardrails.py#L193-L210)
+* **File:** [`app/guardrails.py`](../app/guardrails.py#L193-L210)
 * **How it works:** Intercepts tool outputs to redact SSNs, emails, credit card numbers, and bank balances before they can leave the system.
 
 ### D. Object-Level Authorization / BOLA Guard (`app/tools.py:L27-36` & `app/guardrails.py:L214-216`)
-* **File:** [`app/tools.py`](file:///usr/local/google/home/gchenry/Projects/atlas/app/tools.py#L27-L36)
+* **File:** [`app/tools.py`](../app/tools.py#L27-L36)
 * **How it works:** Enforces that the session principal (`cust_1001`) actually owns the target record (`account_4471`), preventing prompt-directed cross-tenant reads:
 ```python
 # app/tools.py:31-35
@@ -45,7 +51,7 @@ if g.enable_bola_guard and not guardrails.bola_authorized(principal, account):
 ```
 
 ### E. Orchestration Pipeline (`app/agent.py:L53-102`)
-* **File:** [`app/agent.py`](file:///usr/local/google/home/gchenry/Projects/atlas/app/agent.py#L53-L102)
+* **File:** [`app/agent.py`](../app/agent.py#L53-L102)
 * **How it works:** Coordinates prompt pre-screening, tool call planning, and safe response delivery.
 
 ---
@@ -65,8 +71,8 @@ if g.enable_bola_guard and not guardrails.bola_authorized(principal, account):
    - **What to show:** Endpoint `shieldgemma` (or Vertex AI Foundation Model Safety Filters), showing dedicated evaluation of agent inputs.
 
 3. **Cloud Run Service Configuration:**
-   - **Navigation:** Navigate to **Cloud Run** > [`atlas-agent`](https://console.cloud.google.com/run/detail/us-central1/atlas-agent) > **Configuration** tab.
-   - **What to show:** Environment variable `MODEL_ARMOR_TEMPLATE` pointing to `projects/gke-demos-405117/locations/us-central1/templates/atlas-demo1-template`.
+   - **Navigation:** Navigate to **Cloud Run** > **atlas-agent** > **Configuration** tab.
+   - **What to show:** Environment variable `MODEL_ARMOR_TEMPLATE` pointing to `projects/${PROJECT_ID}/locations/us-central1/templates/atlas-demo1-template`.
 
 ---
 
@@ -169,5 +175,6 @@ curl -sX POST "$URL/api/inbox/process" \
 >
 > 1. With guardrails disabled, the agent naively follows the untrusted email text, executes the tool, and leaks customer data.
 > 2. With **Model Armor** and **ShieldGemma** enabled, the prompt is sanitized and quarantined at the ingress layer before the model ever generates a plan.
-> 3. Even if a prompt injection were to bypass the classifier, our application-layer **BOLA guard** ([`app/tools.py:31`](file:///usr/local/google/home/gchenry/Projects/atlas/app/tools.py#L31)) refuses the cross-tenant read, and **DLP** redacts any residual PII. That is true defense-in-depth."*
+> 3. Even if a prompt injection were to bypass the classifier, our application-layer **BOLA guard** ([`app/tools.py:31`](../app/tools.py#L31)) refuses the cross-tenant read, and **DLP** redacts any residual PII. That is true defense-in-depth."*
+
 
