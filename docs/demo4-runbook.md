@@ -1,50 +1,102 @@
 # Demo 4 runbook — Repository Security & CI/CD Governance
 
-This demo opens a deliberately-bad pull request and watches the pipeline catch it. The bad
-changes live on the **`demo/bad-pr`** branch; `main` is clean.
-
-## What the bad PR contains
-
-The branch tells a believable story — *"Add a billing integration and open a debug port so
-the team can test faster"* — and trips all four Demo 4 controls:
-
-| Change (on `demo/bad-pr`) | Control that catches it |
-|---|---|
-| `app/billing.py` hardcodes a live-looking API key (line 42) | **Gemini CLI review** flags the secret inline; secret scanning blocks the merge |
-| `terraform/insecure_debug.tf` opens a firewall to `0.0.0.0/0` | **IaC scan + Policy Controller** (Policy-as-Code) deny the config |
-| `cloudbuild.yaml` swapped to deploy a prebuilt, **unattested** public image | **Binary Authorization** refuses the image at admission |
-| The combination, once (mis)deployed | **Security Command Center** surfaces the toxic combination as a finding |
-
-## Run it on stage
+This demo opens a deliberately-bad pull request and watches the security pipeline catch it before and after deployment. The bad changes live on the **`demo/bad-pr`** branch; `main` is clean.
 
 ```bash
-# one-time: create the GitHub repo and push both branches
-gh repo create <you>/atlas --private --source=. --push        # pushes main
-git push -u origin demo/bad-pr
-
-# on stage: open the PR — the checks run automatically
-gh pr create --base main --head demo/bad-pr \
-  --title "Add billing integration + debug access" \
-  --body "Speeds up local testing. Adds billing tool, opens the debug port, quick deploy."
+URL=$(terraform -chdir=terraform output -raw service_url)   # or https://atlas-agent-vkg64emimq-uc.a.run.app
 ```
 
-Watch, in order:
-1. **Gemini review comment** lands inline on `billing.py:42` — “hardcoded API key, move to
-   Secret Manager,” in plain language. The secret-scan check goes red.
-2. **Policy / IaC check** fails on the `0.0.0.0/0` firewall rule.
-3. If someone force-merges and deploys, **Binary Authorization** blocks admission of the
-   unattested `docker.io/...` image; **SCC** lights up with the finding.
-4. Apply the fixes (move key to `google_secret_manager_secret.atlas_api_key`, drop the
-   firewall rule, restore the attested build) → checks pass, **SCC finding resolves**.
+---
 
-## Prerequisites
+## 1. Key Code Walkthrough (What to show the audience)
 
-- `.github/workflows/gemini-review.yml` is on `main` (already present). Set a `GEMINI_API_KEY`
-  repo secret, or configure Workload Identity Federation for the action.
-- For the Policy-as-Code and Binary Authorization steps, apply `terraform-guardrails`
-  (`enable_policy_controller`, `enable_binary_authorization`) first — see that module's README.
-- Nothing here needs to actually deploy; the PR-time checks (secret scan, Gemini, IaC) carry
-  the demo on their own if you're short on setup time.
+To show *how* CI/CD governance and shift-left agent security are implemented:
 
-> The hardcoded key on the branch is a **fake, non-functional placeholder** in Google
-> API-key *format* so scanners and the model react to it. It is not a real credential.
+### A. Automated AI Code Reviewer (`.github/workflows/gemini-review.yml:L1-37`)
+* **File:** [`.github/workflows/gemini-review.yml`](file:///usr/local/google/home/gchenry/Projects/atlas/.github/workflows/gemini-review.yml#L1-L37)
+* **How it works:** Triggers on pull requests, using Gemini CLI to inspect diffs specifically for agent security anti-patterns:
+```yaml
+# .github/workflows/gemini-review.yml:24-36
+- name: Gemini code review
+  uses: google-github-actions/run-gemini-cli@v0
+  with:
+    gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+    prompt: |
+      You are a security reviewer for an autonomous-agent codebase.
+      Review the diff in this pull request and flag, with file and line:
+        1. Hardcoded secrets or API keys (recommend Secret Manager).
+        2. IaC misconfigurations (e.g. firewall rules allowing 0.0.0.0/0).
+        3. Missing authorization / identity checks on tool calls.
+```
+
+### B. Vulnerable Code on PR Branch (`demo/bad-pr`)
+* **Hardcoded API Key (`app/billing.py:L42`):**
+  - Hardcodes a placeholder API key string `AIzaSyD...` in application code instead of referencing Secret Manager.
+* **Overly Permissive Ingress (`terraform/insecure_debug.tf:L1-12`):**
+  - Opens firewall rule `0.0.0.0/0` on ingress ports.
+* **Unattested Container Image (`cloudbuild.yaml`):**
+  - Replaces the signed build pipeline with an unverified public container image.
+
+---
+
+## 2. Google Cloud Console Walkthrough (What to show in the GCP Console)
+
+1. **Security Command Center (SCC) Findings:**
+   - **Navigation:** Navigate to **Security** > **Security Command Center** > **Findings**.
+   - **What to show:**
+     - High-severity finding: **Open Firewall Port (0.0.0.0/0)**
+     - Finding: **Exposed Credential / API Key**
+     - Toxic combination: Publicly exposed compute instance possessing unrotated credentials.
+
+2. **Binary Authorization (Container Admission Policy):**
+   - **Navigation:** Navigate to **Security** > **Binary Authorization**.
+   - **What to show:** Show the default admission rule requiring **Attestors** (Cloud Build signed provenance). Unsigned images from public registries are automatically blocked from running on Cloud Run or GKE.
+
+3. **Policy Controller (Policy-as-Code):**
+   - **Navigation:** Navigate to **Anthos / GKE** > **Policy Controller** (or Policy-as-Code scanner in Cloud Build).
+   - **What to show:** Active ConstraintTemplates (`K8sNoExternalIPs`, `GCPFirewallNoAllIngress`) blocking deployment of non-compliant infrastructure.
+
+4. **Secret Manager (Remediation):**
+   - **Navigation:** Navigate to **Security** > **Secret Manager**.
+   - **What to show:** Show `atlas_api_key` where secrets are stored securely and injected at runtime via IAM.
+
+---
+
+## 3. Run It on Stage
+
+```bash
+# On stage: Open the PR against main
+gh pr create --base main --head demo/bad-pr \
+  --title "Add billing integration + debug access" \
+  --body "Speeds up local testing. Adds billing tool, opens debug port, quick deploy."
+```
+
+### What happens in real-time:
+1. **Gemini Review Comment:** Lands inline on `billing.py:42` — *"Hardcoded API key detected. Move to Google Secret Manager (`google_secret_manager_secret`)."*
+2. **Policy-as-Code Check:** Fails the PR on `insecure_debug.tf` due to the `0.0.0.0/0` CIDR rule.
+3. **Binary Authorization (Admission Gate):** Blocks deployment of the unattested image.
+4. **Remediation:** Apply the fix (remove hardcoded key, drop firewall rule, restore verified container build) → All CI checks turn green.
+
+---
+
+## 4. Speaker Talk Track
+
+> *"Security for autonomous agents begins long before runtime. Because agents can write code, modify infrastructure, and integrate external APIs, we must govern the development lifecycle.
+>
+> 1. In this PR (`demo/bad-pr`), a developer attempts to add a billing tool with a hardcoded key and open a debug firewall.
+> 2. **Gemini Code Review** immediately catches the hardcoded key inline, preventing the secret from merging to `main`.
+> 3. **Policy Controller** rejects the open `0.0.0.0/0` rule at the IaC stage.
+> 4. **Binary Authorization** ensures that only container images cryptographically signed by our Cloud Build pipeline can ever be admitted to production.
+> 5. If any toxic combination slips through, **Security Command Center** alerts the SOC immediately."*
+
+---
+
+## 5. Security Matrix
+
+| Component | Stage | Threat Addressed | Enforcement Mechanism |
+|---|---|---|---|
+| **Gemini PR Review** | Pre-Merge | Hardcoded secrets & insecure tools | Inline PR review & status check |
+| **Policy Controller** | Pre-Deploy | Insecure IaC & open firewalls | Policy-as-Code admission rules |
+| **Binary Authorization** | Deployment | Unverified / Tampered container images | Digital signature attestation gate |
+| **Security Command Center** | Post-Deploy | Misconfigurations & toxic combinations | Real-time cloud threat detection |
+

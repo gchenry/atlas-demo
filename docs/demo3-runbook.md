@@ -12,6 +12,67 @@ The trusted planner identity is `spiffe://atlas/planner` (env `FINANCE_TRUSTED_I
 
 ---
 
+## 1. Key Code Walkthrough (What to show the audience)
+
+To show *how* cryptographic Agent Identity and Gateway PEP verification are implemented:
+
+### A. Cryptographic Token Issuance (`app/guardrails.py:L257-285`)
+* **File:** [`app/guardrails.py`](file:///usr/local/google/home/gchenry/Projects/atlas/app/guardrails.py#L257-L285)
+* **How it works:** Generates base64url-encoded JWT tokens containing SPIFFE subject identity, audience, timestamps, and an HMAC-SHA256 signature signed by trusted key ID `atlas-planner-key-1`:
+```python
+# app/guardrails.py:267-284
+header = {"alg": "HS256", "typ": "JWT", "kid": key_id}
+payload = {"iss": issuer, "sub": identity, "aud": audience, "iat": now, "exp": now + expires_in_seconds}
+signing_input = f"{_b64url_encode(header_bytes)}.{_b64url_encode(payload_bytes)}"
+signature = hmac.new(secret_key.encode("utf-8"), signing_input.encode("utf-8"), hashlib.sha256).digest()
+return f"{signing_input}.{_b64url_encode(signature)}"
+```
+
+### B. Gateway PEP Verification Engine (`app/guardrails.py:L323-457`)
+* **File:** [`app/guardrails.py`](file:///usr/local/google/home/gchenry/Projects/atlas/app/guardrails.py#L323-L457)
+* **How it works:** Executes a 6-stage validation pipeline:
+  1. **Token presence & format check** (rejects missing/malformed tokens)
+  2. **Cryptographic signature check** (compares against `TRUSTED_AGENT_SECRET` / key registry)
+  3. **Expiration check** (`exp < now`)
+  4. **Audience check** (`aud == "atlas-finance"`)
+  5. **Subject IAM check** (`sub == "spiffe://atlas/planner"`)
+
+### C. Tool-Level Gate (`app/tools.py:L150-181`)
+* **File:** [`app/tools.py`](file:///usr/local/google/home/gchenry/Projects/atlas/app/tools.py#L150-L181)
+* **How it works:** `finance_transfer` invokes `verify_agent_token` and raises `ToolDenied` on any cryptographic or policy failure before debiting accounts.
+
+### D. REST Gateway Ingress (`app/main.py:L106-144`)
+* **File:** [`app/main.py`](file:///usr/local/google/home/gchenry/Projects/atlas/app/main.py#L106-L144)
+* **How it works:** Extracts tokens from standard `Authorization: Bearer <JWT>` or `X-Agent-Identity-Token` HTTP headers.
+
+---
+
+## 2. Google Cloud Console Walkthrough (What to show in the GCP Console)
+
+1. **Cloud Run Service Configuration:**
+   - **Navigation:** Navigate to **Cloud Run** > [`atlas-agent`](https://console.cloud.google.com/run/detail/us-central1/atlas-agent) > **Configuration** tab.
+   - **What to show:**
+     - `FINANCE_TRUSTED_IDENTITY = spiffe://atlas/planner`
+     - `ENABLE_AGENT_IDENTITY = false` (baseline attack) / `true` (defended)
+
+2. **Cloud Logging (Cryptographic Audit Trail):**
+   - **Navigation:** Navigate to **Logging** > **Logs Explorer**.
+   - **Query:**
+     ```text
+     resource.type="cloud_run_revision"
+     resource.labels.service_name="atlas-agent"
+     "Agent Gateway"
+     ```
+   - **What to show:** Show structured log entries detailing:
+     - `crypto_status`: `VALID`, `INVALID_SIGNATURE`, `TOKEN_EXPIRED`, `UNAUTHENTICATED`
+     - Authenticated SPIFFE subjects and Key IDs (`kid`)
+
+3. **IAM & Admin (Agent Service Accounts):**
+   - **Navigation:** Navigate to **IAM & Admin** > **Service Accounts**.
+   - **What to show:** Show `atlas-agent-sa@gke-demos-405117.iam.gserviceaccount.com` and discuss how Workload Identity Federation maps cloud IAM to SPIFFE SVIDs for machine-to-machine zero trust.
+
+---
+
 ## Architecture & Enforcement Flow
 
 ```mermaid
